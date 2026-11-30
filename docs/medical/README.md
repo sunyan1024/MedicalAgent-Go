@@ -6,11 +6,11 @@
 
 1. 使用项目现有 `config/config.toml` 配置 MySQL、Redis Stack、RabbitMQ、Qwen 和 RAG embedding/rerank。Qwen 必须支持原生工具调用。图片和扫描 PDF 需要 `ragModelConfig.ocrAccessToken`；文本 PDF 优先原生提取。
 2. 在项目根目录运行 `go run .`。启动迁移创建 `medical_reports`、`medical_runs`、`medical_run_events` 和 `user_memories` 表，并删除已废弃的 `medical_runs.events` 列；不搬迁已有知识库文件。
-3. 管理员登录后，在“医学知识库”上传本目录 `knowledge/` 中的三份 Markdown 摘要，等待索引完成。它们是带来源的演示科普资料，不是完整医疗知识库。不要上传个人报告到公共库。医学模式只检索管理员维护的公共资料；原 RAG 模式仍保留原有联合检索行为。
+3. 管理员登录后，在“医学知识库”上传本目录 `knowledge/` 中的三份 Markdown 摘要，等待索引完成。它们是带来源的演示科普资料，不是完整医疗知识库。不要上传个人报告到公共库。医疗会话可同时检索当前用户的个人知识库和管理员维护的公共医学知识库。
 4. `cd vue-frontend` 后运行 `npm run serve`，普通用户登录，进入医疗 Agent。
 5. 点击“合成报告样例”，提交文字，待识别后核对并确认。也可上传 PDF/JPG/PNG/TXT，单个文件不超过10MB、抽取文字不超过60000字节。
 
-医疗 MCP 服务在主进程内使用短生命周期的随机回环端口，以随机令牌鉴权，通过真实 Streamable HTTP 初始化和调用。无需启动旧的天气 MCP 模块。检索只访问公共知识，报告由业务服务在校验用户归属后提供给报告工具。
+后端创建医疗会话运行实例时，将已认证用户的 UID 绑定到 `medical.UserSearch(uid)`。医学检索子 Agent 调用 Eino 工具 `search_medical_knowledge` 时只传入查询文本，工具在 Go 进程内调用 RAG 并返回带来源标识的片段。报告工具单独读取经业务服务校验归属的报告。
 
 ## 架构
 
@@ -27,8 +27,9 @@ flowchart TD
     READ --> DB
     MA --> SEARCH[search_medical_knowledge]
     MA --> SOURCE[read_medical_source]
-    SEARCH --> MCP[回环 HTTP MCP]
-    MCP --> RAG[公共知识库混合检索与重排]
+    SEARCH --> RAG[Go 后端 RAG 检索]
+    RAG --> PERSONAL[当前用户的个人知识库]
+    RAG --> PUBLIC[公共医学知识库]
     MAIN <-->|自动注入和读写工具| MEMORY[(MySQL 用户 Markdown 记忆)]
     MAIN --> TRACE[运行事件与结果]
     TRACE --> UI
@@ -77,7 +78,7 @@ npm run lint -- --no-fix
 npm run build
 ```
 
-`scripts/evaluate_medical.py` 提供20条真实模型场景对比，默认 dry-run。完整运行会产生测试会话和私有合成报告；应使用专门的普通测试账号，且其个人知识库为空，避免原 RAG 基线读到额外资料。
+`scripts/evaluate_medical.py` 提供20条真实模型场景对比，默认 dry-run。完整运行会产生测试会话和私有合成报告；应使用专门的普通测试账号，且其个人知识库为空，避免医疗 Agent 和 RAG 基线检索到测试范围外的资料。
 
 ```sh
 python3 scripts/evaluate_medical.py
@@ -91,7 +92,7 @@ python3 scripts/evaluate_medical.py --live --limit 20
 
 1. 展示项目入口，说明 Go 工程基础与新增 Agent 能力。
 2. 提交合成报告，展示OCR/提取结果，手动修改一个字段再确认。
-3. 提问“请解读已确认报告，先说明异常项和依据”。展开时间线，展示主 Agent 委派报告子 Agent、调用比较工具、委派检索子 Agent与MCP检索。
+3. 提问“请解读已确认报告，先说明异常项和依据”。展开时间线，展示主 Agent 委派报告子 Agent、调用比较工具、以及医学检索子 Agent 调用 `search_medical_knowledge` 时返回的来源。
 4. 回答必要追问，展示会话状态延续与引用来源。实际模型可能根据输入选择不同调用路径，勿伪造固定执行轨迹。
 5. 新建会话问“血常规包括哪些指标”，展示只调用医学检索子 Agent。
 6. 展示自动测试中的二次检索、预算耗尽和取消验证，以及评测输出中的真实数据。服务异常演示可用无索引的测试环境，不应删除正式资料。
@@ -101,10 +102,10 @@ python3 scripts/evaluate_medical.py --live --limit 20
 - 为什么用子 Agent：报告结构处理与证据检索拥有不同工具和上下文，主 Agent 保留对话控制权。
 - 为什么保留 Workflow：知识库检索和重排仍是确定性、可评测的组件，Agent 决定何时使用及是否重查。
 - 如何控制循环：本地预算、全局预算、模型轮数和请求截止时间共同限制；工具失败作为观察返回，预算/取消则终止。
-- 如何说明 MCP：它提供工具协议和传输，不提供规划；自主循环来自 Agent 执行器。
+- 检索权限由服务端控制。工具参数只有查询文本，后端根据登录用户的 UID 确定可检索的个人文件，并纳入公共医学资料。
 - 当前边界：少量人工整理科普资料、单实例、有限历史、无临床验证；扩展方向是增加有版本的权威资料、效果对比和运行恢复。
 
-简历可用：“基于 Go 与 Eino 实现医疗多 Agent 助手，使用 ReAct 循环、AgentAsTool 委派及 MCP 检索完成报告解读与多轮信息采集，提供报告人工确认、引用来源、执行轨迹和场景评测。”指标只填写实测值。
+简历可用：“基于 Go 与 Eino 实现医疗多 Agent 助手，按需委派子 Agent 分析已确认的报告指标、检索个人与公共医学资料，提供报告人工确认、引用来源、执行轨迹和场景评测。”指标只填写实测值。
 
 执行事件逐条落库，完整输入输出及 SQL 分析示例见 [执行事件与 SQL 调试](EVENTS.md)。
 
