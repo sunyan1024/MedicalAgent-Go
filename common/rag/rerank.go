@@ -54,6 +54,9 @@ type dashScopeRerankParameters struct {
 
 type dashScopeRerankResponse struct {
 	Output dashScopeRerankOutput `json:"output"`
+	Usage  struct {
+		TotalTokens *int `json:"total_tokens"`
+	} `json:"usage"`
 }
 
 type dashScopeRerankOutput struct {
@@ -98,7 +101,14 @@ func newDashScopeReranker(baseURL, apiKey, model string, timeout time.Duration) 
 	}, nil
 }
 
-func (r *dashScopeReranker) Rerank(ctx context.Context, query string, docs []*schema.Document, topK int) ([]*schema.Document, error) {
+type rerankUsageKey struct{}
+
+// WithRerankUsageObserver reports the usage returned by an attempted rerank call.
+func WithRerankUsageObserver(ctx context.Context, observe func(totalTokens *int, err error)) context.Context {
+	return context.WithValue(ctx, rerankUsageKey{}, observe)
+}
+
+func (r *dashScopeReranker) Rerank(ctx context.Context, query string, docs []*schema.Document, topK int) (_ []*schema.Document, callErr error) {
 	docs = nonNilDocuments(docs)
 	if len(docs) == 0 {
 		return nil, fmt.Errorf("rerank documents cannot be empty")
@@ -138,6 +148,10 @@ func (r *dashScopeReranker) Rerank(ctx context.Context, query string, docs []*sc
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
+	var decoded dashScopeRerankResponse
+	if observe, ok := ctx.Value(rerankUsageKey{}).(func(*int, error)); ok && observe != nil {
+		defer func() { observe(decoded.Usage.TotalTokens, callErr) }()
+	}
 	resp, err := r.httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("send rerank request: %w", err)
@@ -152,7 +166,6 @@ func (r *dashScopeReranker) Rerank(ctx context.Context, query string, docs []*sc
 		return nil, fmt.Errorf("rerank request failed status=%d body=%s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
 
-	var decoded dashScopeRerankResponse
 	if err := json.Unmarshal(respBody, &decoded); err != nil {
 		return nil, fmt.Errorf("decode rerank response: %w", err)
 	}
