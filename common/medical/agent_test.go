@@ -16,13 +16,13 @@ import (
 )
 
 type scenarioModel struct {
-	mu          sync.Mutex
-	calls       map[string]int
-	readSource  bool
-	withReport  bool
-	loop        bool
-	childInput  []*schema.Message
-	childOutput *string
+	mu           sync.Mutex
+	calls        map[string]int
+	singleSearch bool
+	withReport   bool
+	loop         bool
+	childInput   []*schema.Message
+	childOutput  *string
 }
 
 func (m *scenarioModel) Generate(ctx context.Context, msgs []*schema.Message, _ ...model.Option) (*schema.Message, error) {
@@ -82,10 +82,7 @@ func (m *scenarioModel) Generate(ctx context.Context, msgs []*schema.Message, _ 
 	if n%3 == 0 {
 		return call("search_medical_knowledge", `{"query":"第一次查询"}`), nil
 	}
-	if n%3 == 1 && m.readSource {
-		return call("read_medical_source", `{"sourceId":"S1"}`), nil
-	}
-	if n%3 == 1 {
+	if n%3 == 1 && !m.singleSearch {
 		return call("search_medical_knowledge", `{"query":"改写后的查询"}`), nil
 	}
 	return schema.AssistantMessage(`{"findings":["检索到相关资料"],"evidence":["S1"],"missing":[]}`, nil), nil
@@ -333,7 +330,7 @@ func TestKnowledgeSourcesConsistentAcrossToolResultsAndEvents(t *testing.T) {
 	for _, id := range []string{rawID, "knowledge_" + rawID} {
 		t.Run(id, func(t *testing.T) {
 			expected := Source{ID: "knowledge_" + rawID, Kind: "knowledge", Title: "资料", Content: "证据", KnowledgeScope: "personal"}
-			r := NewRuntime("sources", Dependencies{Model: &scenarioModel{readSource: true}, Search: func(context.Context, string) ([]Source, error) {
+			r := NewRuntime("sources", Dependencies{Model: &scenarioModel{singleSearch: true}, Search: func(context.Context, string) ([]Source, error) {
 				return []Source{{ID: id, Title: expected.Title, Content: expected.Content, KnowledgeScope: expected.KnowledgeScope}}, nil
 			}})
 			answer, err := r.Run(context.Background(), []*schema.Message{schema.UserMessage("读取检索资料")})
@@ -345,7 +342,7 @@ func TestKnowledgeSourcesConsistentAcrossToolResultsAndEvents(t *testing.T) {
 			}
 			modelSource := expected
 			modelSource.ID = "S1"
-			sourceEvents, searchResults, readResults := 0, 0, 0
+			sourceEvents, searchResults := 0, 0
 			for _, e := range r.Events {
 				if e.Type == "subagent_end" && e.Tool == "medical_researcher" {
 					var result struct {
@@ -374,19 +371,13 @@ func TestKnowledgeSourcesConsistentAcrossToolResultsAndEvents(t *testing.T) {
 					if err := json.Unmarshal([]byte(e.Output), &got); err != nil || len(got) != 1 || got[0] != modelSource {
 						t.Fatalf("search output: %s (%v)", e.Output, err)
 					}
-				case "read_medical_source":
-					readResults++
-					var got Source
-					if err := json.Unmarshal([]byte(e.Output), &got); err != nil || got != modelSource {
-						t.Fatalf("read output: %s (%v)", e.Output, err)
-					}
 				}
 				if e.Summary != e.Output {
 					t.Fatalf("short output and summary differ: %+v", e)
 				}
 			}
-			if sourceEvents != 1 || searchResults != 1 || readResults != 1 {
-				t.Fatalf("events=%d search=%d read=%d", sourceEvents, searchResults, readResults)
+			if sourceEvents != 1 || searchResults != 1 {
+				t.Fatalf("events=%d search=%d", sourceEvents, searchResults)
 			}
 		})
 	}

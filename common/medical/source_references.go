@@ -86,16 +86,6 @@ func (r *sourceReferences) register(sources []Source) []Source {
 	return out
 }
 
-func (r *sourceReferences) lookup(alias string) (Source, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	source, ok := r.byAlias[alias]
-	if ok {
-		source.ID = alias
-	}
-	return source, ok
-}
-
 func (r *sourceReferences) resolve(aliases []string) ([]string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

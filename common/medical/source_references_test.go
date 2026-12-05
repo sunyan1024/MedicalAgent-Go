@@ -15,12 +15,6 @@ func TestSourceReferencesMappingAndIsolation(t *testing.T) {
 	if again := r.register([]Source{web}); again[0].ID != "S2" {
 		t.Fatalf("duplicate source changed alias: %+v", again)
 	}
-	read, ok := r.lookup("S2")
-	want := web
-	want.ID = "S2"
-	if !ok || read != want {
-		t.Fatalf("read source: %+v, %v", read, ok)
-	}
 	ids, err := r.resolve([]string{"S2", "S1"})
 	if err != nil || len(ids) != 2 || ids[0] != web.ID || ids[1] != knowledge.ID {
 		t.Fatalf("resolved IDs: %v, %v", ids, err)
@@ -31,9 +25,6 @@ func TestSourceReferencesMappingAndIsolation(t *testing.T) {
 	for _, invalid := range []string{"S3", web.ID, "web_be34e6857ec8b94feaf897da738b11be288aadfbdd94b0c644373e11df59fe"} {
 		if _, err := r.resolve([]string{"S1", invalid}); err == nil {
 			t.Fatalf("accepted invalid reference %q", invalid)
-		}
-		if _, ok := r.lookup(invalid); ok {
-			t.Fatalf("read invalid reference %q", invalid)
 		}
 	}
 	other := newSourceReferences()

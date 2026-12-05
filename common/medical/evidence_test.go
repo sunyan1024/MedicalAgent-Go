@@ -204,7 +204,7 @@ func TestUnknownResearchToolRecovery(t *testing.T) {
 					feedback = append(feedback, e.Error)
 				}
 			}
-			if !enabled && (len(feedback) != 2 || !strings.Contains(feedback[0], "本轮可用工具：search_medical_knowledge、read_medical_source") || !strings.Contains(feedback[1], "预算已用完")) {
+			if !enabled && (len(feedback) != 2 || !strings.Contains(feedback[0], "本轮可用工具：search_medical_knowledge") || !strings.Contains(feedback[1], "预算已用完")) {
 				t.Fatalf("feedback=%q", feedback)
 			}
 			for _, want := range []string{`diagnostic=unknown_tool requested="web_search"`, "diagnostic=unknown_tool_outcome"} {
