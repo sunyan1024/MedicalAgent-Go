@@ -3,13 +3,17 @@ package medical
 import (
 	"fmt"
 	"sync"
+	"sync/atomic"
 )
 
 // sourceReferences belongs to one delegation. Only model-facing copies use aliases.
 type sourceReferences struct {
+	unknownCalls atomic.Int32
 	mu           sync.Mutex
 	byAlias      map[string]Source
 	byID         map[string]string
+	requireWeb   bool
+	webAttempted bool
 	searched     bool
 	searchFailed bool
 }
@@ -18,6 +22,7 @@ func (r *sourceReferences) recordSearch(err error, initial bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.searched = r.searched || initial
+	r.webAttempted = r.webAttempted || !initial
 	r.searchFailed = err != nil
 }
 
@@ -27,11 +32,20 @@ func (r *sourceReferences) needsSearch() bool {
 	return !r.searched
 }
 
+func (r *sourceReferences) needsWebSearch() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.requireWeb && !r.webAttempted
+}
+
 func (r *sourceReferences) validate(findings, evidence []string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.searched {
 		return fmt.Errorf("子Agent未执行检索：必须先调用 search_medical_knowledge")
+	}
+	if r.requireWeb && !r.webAttempted {
+		return fmt.Errorf("用户要求联网，本次委派尚未执行 search_web")
 	}
 	if len(findings) > 0 && len(evidence) == 0 {
 		return fmt.Errorf("子Agent结论缺少有效检索证据：无证据时 findings、evidence 必须为空数组")

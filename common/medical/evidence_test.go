@@ -16,10 +16,12 @@ type evidenceModel struct {
 	main, research   []*schema.Message
 	mainN, researchN int
 	choices          []*model.Options
+	instruction      string
 }
 
 func (m *evidenceModel) Generate(_ context.Context, msgs []*schema.Message, opts ...model.Option) (*schema.Message, error) {
 	if strings.Contains(msgs[0].Content, "你是医学证据检索子 Agent") {
+		m.instruction = msgs[0].Content
 		m.choices = append(m.choices, model.GetCommonOptions(nil, opts...))
 		if m.researchN >= len(m.research) {
 			return nil, fmt.Errorf("unexpected research generation")
@@ -170,5 +172,75 @@ func TestNoEvidenceFallbackPreservesReportFindings(t *testing.T) {
 	answer := r.partial(ErrNoEvidence)
 	if !strings.Contains(answer, "测试指标") || !strings.Contains(answer, "偏高") || !strings.Contains(answer, "证据不足") {
 		t.Fatal(answer)
+	}
+}
+
+func TestUnknownResearchToolRecovery(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("web=%t", enabled), func(t *testing.T) {
+			logs := captureLogs(t)
+			m := &evidenceModel{
+				main:     []*schema.Message{evidenceCall("medical_researcher", 0), evidenceJSON("已取得证据")},
+				research: []*schema.Message{evidenceCall("search_medical_knowledge", 1), evidenceCall("web_search", 2)},
+			}
+			deps := Dependencies{Model: m, Search: func(context.Context, string) ([]Source, error) {
+				return []Source{{ID: "test", Content: "本地证据"}}, nil
+			}}
+			webCalls := 0
+			if enabled {
+				deps.WebSearch = func(context.Context, string) ([]Source, error) { webCalls++; return nil, nil }
+			} else {
+				m.research = append(m.research, evidenceCall("wrong_tool", 3))
+			}
+			m.research = append(m.research, evidenceJSON(supportedResult))
+			r := NewRuntime("diagnostic", deps)
+			answer, err := r.Run(context.Background(), []*schema.Message{schema.UserMessage("搜索")})
+			if err != nil || answer != "已取得证据" || strings.Contains(m.instruction, "search_web") != enabled || (webCalls == 1) != enabled {
+				t.Fatalf("answer=%q webCalls=%d err=%v", answer, webCalls, err)
+			}
+			var feedback []string
+			for _, e := range r.Events {
+				if e.Type == "tool_end" && e.Tool == "unknown_tool" {
+					feedback = append(feedback, e.Error)
+				}
+			}
+			if !enabled && (len(feedback) != 2 || !strings.Contains(feedback[0], "本轮可用工具：search_medical_knowledge、read_medical_source") || !strings.Contains(feedback[1], "预算已用完")) {
+				t.Fatalf("feedback=%q", feedback)
+			}
+			for _, want := range []string{`diagnostic=unknown_tool requested="web_search"`, "diagnostic=unknown_tool_outcome"} {
+				if !strings.Contains(logs.String(), want) {
+					t.Fatalf("missing log %q", want)
+				}
+			}
+		})
+	}
+}
+
+func TestExplicitWebSearchSurvivesDelegation(t *testing.T) {
+	for _, tc := range []struct {
+		request  string
+		required bool
+	}{
+		{"联网搜一下", true}, {"请帮我上网查一下", true}, {"不需要联网搜索", false}, {"只查本地资料", false},
+	} {
+		t.Run(tc.request, func(t *testing.T) {
+			m := &evidenceModel{main: []*schema.Message{evidenceCall("medical_researcher", 0), evidenceJSON("回答")}, research: []*schema.Message{evidenceCall("search_medical_knowledge", 0)}}
+			if tc.required {
+				m.research = append(m.research, evidenceCall("search_web", 1))
+			}
+			m.research = append(m.research, evidenceJSON(supportedResult))
+			r := NewRuntime("web-intent", Dependencies{Model: m, Search: func(context.Context, string) ([]Source, error) {
+				return []Source{{ID: "local", Content: "资料"}}, nil
+			}, WebSearch: func(context.Context, string) ([]Source, error) { return nil, nil }})
+			_, err := r.Run(context.Background(), []*schema.Message{schema.UserMessage("请联网搜索"), schema.AssistantMessage("上一轮", nil), schema.UserMessage(tc.request)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts := m.choices[1]
+			forced := opts.ToolChoice != nil && *opts.ToolChoice == schema.ToolChoiceForced && len(opts.AllowedToolNames) == 1 && opts.AllowedToolNames[0] == "search_web"
+			if forced != tc.required {
+				t.Fatalf("unexpected second tool choice: %+v", opts)
+			}
+		})
 	}
 }

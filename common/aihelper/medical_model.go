@@ -13,14 +13,14 @@ type MedicalModel struct{ base *QwenModel }
 type medicalRuntimeKey struct{}
 
 // medicalChatModel keeps Qwen's forced function choice compatible with thinking
-// mode. Only the first forced knowledge search disables thinking for that request;
+// mode. A forced search disables thinking for that request;
 // subsequent requests inherit the configured default without mutating the model.
 type medicalChatModel struct{ model.BaseChatModel }
 
 func medicalModelOptions(opts []model.Option) []model.Option {
 	common := model.GetCommonOptions(nil, opts...)
 	if common.ToolChoice != nil && *common.ToolChoice == schema.ToolChoiceForced &&
-		len(common.AllowedToolNames) == 1 && common.AllowedToolNames[0] == "search_medical_knowledge" {
+		len(common.AllowedToolNames) == 1 && (common.AllowedToolNames[0] == "search_medical_knowledge" || common.AllowedToolNames[0] == "search_web") {
 		return append(append([]model.Option(nil), opts...), qwen.WithEnableThinking(false))
 	}
 	return opts

@@ -31,7 +31,10 @@ func (m *budgetModel) prepare(msgs []*schema.Message, opts []model.Option) ([]*s
 	instruction := fmt.Sprintf("本Agent当前剩余工具预算：%d 次。已经得到充分结果时立即总结；不要重复调用相同工具和参数。每次模型回复最多调用一个工具。", remaining+memoryRemaining)
 	if m.refs != nil && m.refs.needsSearch() && remaining > 0 {
 		opts = append(append([]model.Option(nil), opts...), model.WithToolChoice(schema.ToolChoiceForced, "search_medical_knowledge"))
-		instruction += " 本次委派尚未检索，必须先调用 search_medical_knowledge；首次检索后自主决定是否继续检索。"
+		instruction += " 本次委派尚未检索，必须先调用 search_medical_knowledge。"
+	} else if remaining > 0 && m.refs != nil && m.refs.needsWebSearch() {
+		opts = append(append([]model.Option(nil), opts...), model.WithToolChoice(schema.ToolChoiceForced, "search_web"))
+		instruction += " 用户明确要求联网，本次必须调用 search_web，仅发送必要的医学检索词。"
 	}
 	if m.main && m.runtime.deps.Memory != nil {
 		var available []*schema.ToolInfo

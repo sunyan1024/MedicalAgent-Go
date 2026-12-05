@@ -42,7 +42,7 @@ func TestMedicalThinkingRequests(t *testing.T) {
 						} `json:"function"`
 					}
 					_ = json.Unmarshal(req.ToolChoice, &choice)
-					forced := choice.Function.Name == "search_medical_knowledge"
+					forced := choice.Function.Name == "search_medical_knowledge" || choice.Function.Name == "search_web"
 					if wantForced := r.Header.Get("X-Test-Forced") == "true"; forced != wantForced || (forced && choice.Type != "function") {
 						t.Errorf("tool_choice=%s, want forced search=%v", req.ToolChoice, wantForced)
 					}
@@ -100,7 +100,10 @@ func TestMedicalThinkingRequests(t *testing.T) {
 					}
 				}
 				// Initial search, autonomous continuation, redelegation, then summary.
-				for _, forced := range []bool{true, false, true, false} {
+				for i, forced := range []bool{true, false, true, false} {
+					if i == 2 {
+						tool.Name = "search_web"
+					}
 					if err := invoke(forced); err != nil {
 						t.Fatal(err)
 					}
