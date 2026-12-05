@@ -10,6 +10,7 @@
         ref="loginFormRef"
         :model="loginForm"
         :rules="loginRules"
+        @submit.prevent="handleLogin"
         label-width="100px"
       >
         <el-form-item label="UID/邮箱" prop="identifier">
@@ -30,7 +31,7 @@
           <el-button
             type="primary"
             :loading="loading"
-            @click="handleLogin"
+            native-type="submit"
             style="width: 100%"
           >
             登录
@@ -64,8 +65,8 @@ export default {
     const loginFormRef = ref()
     const loading = ref(false)
     const loginForm = ref({
-      identifier: '',
-      password: ''
+      identifier: 'test@test.com',
+      password: 'test123'
     })
 
     const loginRules = {
