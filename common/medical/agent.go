@@ -177,6 +177,23 @@ func unwrapAgentJSON(raw string) string {
 	return strings.TrimSpace(body[:lastNewline])
 }
 
+type childResult struct {
+	Findings []string `json:"findings"`
+	Evidence []string `json:"evidence"`
+	Missing  []string `json:"missing"`
+}
+
+func parseChildResult(raw string) (childResult, error) {
+	var result childResult
+	if err := json.Unmarshal([]byte(unwrapAgentJSON(raw)), &result); err != nil {
+		return result, fmt.Errorf("子Agent结果不是约定的JSON，请按约定JSON格式返回：%w", err)
+	}
+	if result.Findings == nil || result.Evidence == nil || result.Missing == nil {
+		return result, fmt.Errorf("子Agent结果缺少 findings、evidence 或 missing 数组")
+	}
+	return result, nil
+}
+
 func argument(raw, key string) (string, error) {
 	var args map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(raw), &args); err != nil {
@@ -409,16 +426,9 @@ func (r *Runtime) Run(ctx context.Context, messages []*schema.Message) (string, 
 			if err != nil {
 				return out, err
 			}
-			var result struct {
-				Findings []string `json:"findings"`
-				Evidence []string `json:"evidence"`
-				Missing  []string `json:"missing"`
-			}
-			if err = json.Unmarshal([]byte(unwrapAgentJSON(out)), &result); err != nil {
-				return out, fmt.Errorf("子Agent结果不是约定的JSON，请按约定JSON格式返回：%w", err)
-			}
-			if result.Findings == nil || result.Evidence == nil || result.Missing == nil {
-				return out, fmt.Errorf("子Agent结果缺少 findings、evidence 或 missing 数组")
+			result, err := parseChildResult(out)
+			if err != nil {
+				return out, err
 			}
 			if n == "medical_researcher" {
 				if validationErr := refs.validate(result.Findings, result.Evidence); validationErr != nil {

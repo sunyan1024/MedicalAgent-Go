@@ -1,10 +1,13 @@
 package aihelper
 
 import (
-	"GoAI/common/medical"
 	"context"
+	"encoding/json"
+
+	"GoAI/common/medical"
 
 	"github.com/cloudwego/eino-ext/components/model/qwen"
+	"github.com/cloudwego/eino-ext/libs/acl/openai"
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 )
@@ -32,6 +35,32 @@ func (m *medicalChatModel) Generate(ctx context.Context, msgs []*schema.Message,
 
 func (m *medicalChatModel) Stream(ctx context.Context, msgs []*schema.Message, opts ...model.Option) (*schema.StreamReader[*schema.Message], error) {
 	return m.BaseChatModel.Stream(ctx, msgs, medicalModelOptions(opts)...)
+}
+
+// GenerateResearchResult scopes response_format to a tool-free finalization
+// request. Qwen installs its own extra fields for thinking mode, so apply the
+// format to the serialized payload after those fields have been merged.
+func (m *medicalChatModel) GenerateResearchResult(ctx context.Context, msgs []*schema.Message) (*schema.Message, error) {
+	return m.BaseChatModel.Generate(ctx, msgs, qwen.WithEnableThinking(false),
+		openai.WithRequestPayloadModifier(func(_ context.Context, _ []*schema.Message, body []byte) ([]byte, error) {
+			var req map[string]json.RawMessage
+			if err := json.Unmarshal(body, &req); err != nil {
+				return nil, err
+			}
+			req["response_format"] = json.RawMessage(`{
+				"type":"json_schema",
+				"json_schema":{"name":"medical_research_result","strict":true,"schema":{
+					"type":"object","additionalProperties":false,
+					"required":["findings","evidence","missing"],
+					"properties":{
+						"findings":{"type":"array","items":{"type":"string"}},
+						"evidence":{"type":"array","items":{"type":"string"}},
+						"missing":{"type":"array","items":{"type":"string"}}
+					}
+				}}
+			}`)
+			return json.Marshal(req)
+		}))
 }
 
 // WithMedicalRuntime keeps request state out of cached model instances.

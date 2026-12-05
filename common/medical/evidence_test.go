@@ -244,3 +244,38 @@ func TestExplicitWebSearchSurvivesDelegation(t *testing.T) {
 		})
 	}
 }
+
+func TestResearchCorrectsInvalidJSONOnce(t *testing.T) {
+	const invalid = `{"findings":["结论",],"evidence":["S1"],"missing":[]}`
+	for _, tc := range []struct {
+		name, correction string
+		success          bool
+	}{
+		{"corrected", supportedResult, true},
+		{"still malformed", invalid, false},
+		{"unknown source", `{"findings":["结论"],"evidence":["S9"],"missing":[]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &evidenceModel{
+				main:     []*schema.Message{evidenceCall("medical_researcher", 0), evidenceJSON("最终回答")},
+				research: []*schema.Message{evidenceCall("search_medical_knowledge", 0), evidenceJSON(invalid), evidenceJSON(tc.correction)},
+			}
+			searches := 0
+			r := NewRuntime("format", Dependencies{Model: m, Search: func(context.Context, string) ([]Source, error) {
+				searches++
+				return []Source{{ID: "local", Content: "证据"}}, nil
+			}})
+			answer, err := r.Run(context.Background(), []*schema.Message{schema.UserMessage("查询证据")})
+			if tc.success && (err != nil || answer != "最终回答") || !tc.success && !errors.Is(err, ErrNoEvidence) {
+				t.Fatalf("answer=%q err=%v", answer, err)
+			}
+			if searches != 1 || len(m.choices) != 3 {
+				t.Fatalf("searches=%d generations=%d", searches, len(m.choices))
+			}
+			o := m.choices[2]
+			if o.ToolChoice == nil || *o.ToolChoice != schema.ToolChoiceForbidden || len(o.Tools) != 0 {
+				t.Fatalf("correction options=%+v", o)
+			}
+		})
+	}
+}

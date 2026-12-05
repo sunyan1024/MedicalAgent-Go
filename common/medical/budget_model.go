@@ -55,7 +55,57 @@ func (m *budgetModel) prepare(msgs []*schema.Message, opts []model.Option) ([]*s
 }
 func (m *budgetModel) Generate(ctx context.Context, msgs []*schema.Message, opts ...model.Option) (*schema.Message, error) {
 	msgs, opts = m.prepare(msgs, opts)
-	return m.base.Generate(ctx, msgs, opts...)
+	if m.refs == nil {
+		return m.base.Generate(ctx, msgs, opts...)
+	}
+	generateFinal := func(ctx context.Context, messages []*schema.Message) (*schema.Message, error) {
+		return m.base.Generate(ctx, messages, model.WithTools(nil), model.WithToolChoice(schema.ToolChoiceForbidden))
+	}
+	finalizer, structured := m.base.(interface {
+		GenerateResearchResult(context.Context, []*schema.Message) (*schema.Message, error)
+	})
+	if structured {
+		generateFinal = finalizer.GenerateResearchResult
+	}
+	choice := model.GetCommonOptions(nil, opts...).ToolChoice
+	var msg *schema.Message
+	var err error
+	if structured && choice != nil && *choice == schema.ToolChoiceForbidden {
+		msg, err = generateFinal(ctx, msgs)
+	} else {
+		msg, err = m.base.Generate(ctx, msgs, opts...)
+		if err != nil || msg == nil || len(msg.ToolCalls) > 0 {
+			return msg, err
+		}
+		if structured {
+			// A tool-enabled turn can end early. Format that draft in a
+			// separate request so the schema never constrains tool selection.
+			msgs = append(msgs, msg, schema.UserMessage("请按约定 JSON 格式提交最终结果，保留已有结论、缺失信息和证据短编号。"))
+			msg, err = generateFinal(ctx, msgs)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if msg == nil || len(msg.ToolCalls) > 0 {
+		return nil, fmt.Errorf("医学检索结构化输出缺少最终结果")
+	}
+	_, formatErr := parseChildResult(msg.Content)
+	if formatErr == nil {
+		return msg, nil
+	}
+
+	// The research AgentTool uses Generate for its final response. Correct it in
+	// the same context so the retrieved snippets and their aliases are available.
+	msgs = append(msgs, msg, schema.UserMessage(formatErr.Error()+`。请仅修正格式，保留原有结论和来源编号。输出一个合法 JSON 对象，三个字段均为字符串数组，例如 {"findings":[],"evidence":[],"missing":[]}。数组末项后不要加逗号。`))
+	corrected, err := generateFinal(ctx, msgs)
+	if err != nil {
+		return nil, err
+	}
+	if corrected == nil || len(corrected.ToolCalls) > 0 {
+		return nil, fmt.Errorf("子Agent格式修正未返回最终 JSON：%w", formatErr)
+	}
+	return corrected, nil
 }
 func (m *budgetModel) Stream(ctx context.Context, msgs []*schema.Message, opts ...model.Option) (*schema.StreamReader[*schema.Message], error) {
 	msgs, opts = m.prepare(msgs, opts)

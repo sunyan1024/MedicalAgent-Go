@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 
@@ -121,5 +122,54 @@ func TestMedicalThinkingRequests(t *testing.T) {
 				wg.Wait()
 			})
 		}
+	}
+}
+
+func TestMedicalResearchResultSchema(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Format struct {
+				Type       string
+				JSONSchema struct {
+					Strict bool
+					Schema struct {
+						Type                 string
+						AdditionalProperties *bool
+						Required             []string
+						Properties           map[string]struct {
+							Type  string
+							Items struct{ Type string }
+						}
+					}
+				} `json:"json_schema"`
+			} `json:"response_format"`
+			Tools    []json.RawMessage
+			Thinking *bool `json:"enable_thinking"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		s := req.Format.JSONSchema.Schema
+		if req.Format.Type != "json_schema" || !req.Format.JSONSchema.Strict || s.Type != "object" || s.AdditionalProperties == nil || *s.AdditionalProperties || len(s.Properties) != 3 || !slices.Equal(s.Required, []string{"findings", "evidence", "missing"}) || len(req.Tools) != 0 || req.Thinking == nil || *req.Thinking {
+			t.Errorf("unexpected request: %+v", req)
+		}
+		for _, name := range s.Required {
+			p := s.Properties[name]
+			if p.Type != "array" || p.Items.Type != "string" {
+				t.Errorf("invalid schema for %s: %+v", name, p)
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"{}"},"finish_reason":"stop"}]}`)
+	}))
+	defer server.Close()
+	base, err := qwen.NewChatModel(context.Background(), &qwen.ChatModelConfig{BaseURL: server.URL, APIKey: "test", Model: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &medicalChatModel{base}
+	if _, err = m.GenerateResearchResult(context.Background(), []*schema.Message{schema.UserMessage("生成结果")}); err != nil {
+		t.Fatal(err)
 	}
 }
